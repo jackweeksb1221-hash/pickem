@@ -80,11 +80,56 @@ module.exports = async (req, res) => {
       weekStandings: (() => {
         if (isManual) { // hand-entered results replace the system's results for this week
           const off = L.addManual(manual, L.tally([], {}, {}, names), names);
-          return L.sortRows(off).map(r => ({ ...r, live: r.points }));
+          return L.sortRows(off).map(r => ({ ...r, live: r.points, max: r.points, mult: { correct: 0, wrong: 0 } }));
         }
         const live = L.tally(games, picks, results, names, {}, true);
         const off = L.tally(games, picks, results, names);
-        return L.sortRows(off).map(r => ({ ...r, live: live[r.key].points }));
+        // Multiplier record: W-L on 2x/3x picks, final games only (same as W-L)
+        const mult = {};
+        for (const k of Object.keys(names)) mult[k] = { correct: 0, wrong: 0 };
+        const byId = Object.fromEntries(games.map(g => [g.id, g]));
+        for (const [k, pk] of Object.entries(picks)) {
+          if (!mult[k]) continue;
+          for (const [gid, p] of Object.entries(pk)) {
+            const g = byId[gid], r = results[gid];
+            if (!g || !r || r.final === false || !p || (p.mult || 1) <= 1) continue;
+            const x = L.gradePick(g, r, p);
+            x.win ? mult[k].correct++ : mult[k].wrong++;
+          }
+        }
+        // Max possible points: official points + best case on every undecided game.
+        // Live picks are frozen (a pick counts its multiplier, no pick counts 0).
+        // Every future game that will be picked counts 1, and each 2x/3x token
+        // available for future games (already placed, or still free while picks
+        // are open) upgrades one of those games from 1x to that multiplier.
+        // Once picks close, unpicked future games count 0 and free multipliers
+        // can no longer be placed.
+        const max = {};
+        const open = windowState === 'open';
+        for (const k of Object.keys(names)) {
+          const pk = picks[k] || {};
+          let m = (off[k] && off[k].points) || 0, pickedFuture = 0;
+          const tokens = [];
+          for (const g of all) {
+            const r = results[g.id];
+            if (r && r.final !== false) continue; // decided: already in official points
+            const p = pk[g.id], startedGame = Date.parse(g.kickoff) <= now;
+            if (startedGame) {
+              if (p) m += p.mult || 1;
+            } else if (p || open) {
+              pickedFuture++;
+              if (p && (p.mult || 1) > 1) tokens.push(p.mult);
+            }
+          }
+          if (open) for (const f of [2, 3]) {
+            if (!Object.values(pk).some(p => p && (p.mult || 1) === f)) tokens.push(f);
+          }
+          tokens.sort((a, b) => b - a);
+          let future = pickedFuture;
+          for (let i = 0; i < Math.min(tokens.length, pickedFuture); i++) future += tokens[i] - 1;
+          max[k] = m + future;
+        }
+        return L.sortRows(off).map(r => ({ ...r, live: live[r.key].points, max: max[r.key], mult: mult[r.key] }));
       })(),
       hasLive: !isManual && Object.values(results).some(r => r.final === false),
       season: L.sortByPct(season),
