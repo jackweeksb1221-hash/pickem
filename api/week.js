@@ -38,6 +38,21 @@ module.exports = async (req, res) => {
     const out = await L.pipe(cmds);
     const season = {};
     L.tally([], {}, {}, names, season);
+    // All-time W-L on 2x/3x picks, final games only. tallyMult fills into[k] = {correct, wrong}.
+    const seasonMult = {};
+    for (const k of Object.keys(names)) seasonMult[k] = { correct: 0, wrong: 0 };
+    const tallyMult = (wkGames, wkPicks, wkResults, into) => {
+      const byId = Object.fromEntries(wkGames.map(g => [g.id, g]));
+      for (const [k, pk] of Object.entries(wkPicks)) {
+        if (!into[k]) continue;
+        for (const [gid, p] of Object.entries(pk)) {
+          const g = byId[gid], r = wkResults[gid];
+          if (!g || !r || r.final === false || !p || (p.mult || 1) <= 1) continue;
+          const x = L.gradePick(g, r, p);
+          x.win ? into[k].correct++ : into[k].wrong++;
+        }
+      }
+    };
     // Weekly winners: winners don't pay — the pot is $10 from every player who
     // didn't win, split among the winners (win alone: $60, two-way tie: $25 each).
     const playerCount = Math.max(1, Object.keys(names).length);
@@ -65,6 +80,7 @@ module.exports = async (req, res) => {
       } else {
         const wkGames = JSON.parse(out[i] || '[]'), wkPicks = L.parseHash(out[i + 1]), wkResults = JSON.parse(out[i + 2] || '{}');
         L.tally(wkGames, wkPicks, wkResults, names, season);
+        tallyMult(wkGames, wkPicks, wkResults, seasonMult);
         // A week only crowns a winner once every game in it is final
         if (wkGames.length && wkGames.every(g => wkResults[g.id] && wkResults[g.id].final !== false))
           awardWeek(L.tally(wkGames, wkPicks, wkResults, names));
@@ -87,52 +103,46 @@ module.exports = async (req, res) => {
         // Multiplier record: W-L on 2x/3x picks, final games only (same as W-L)
         const mult = {};
         for (const k of Object.keys(names)) mult[k] = { correct: 0, wrong: 0 };
-        const byId = Object.fromEntries(games.map(g => [g.id, g]));
-        for (const [k, pk] of Object.entries(picks)) {
-          if (!mult[k]) continue;
-          for (const [gid, p] of Object.entries(pk)) {
-            const g = byId[gid], r = results[gid];
-            if (!g || !r || r.final === false || !p || (p.mult || 1) <= 1) continue;
-            const x = L.gradePick(g, r, p);
-            x.win ? mult[k].correct++ : mult[k].wrong++;
-          }
-        }
-        // Max possible points: official points + best case on every undecided game.
-        // Live picks are frozen (a pick counts its multiplier, no pick counts 0).
-        // Every future game that will be picked counts 1, and each 2x/3x token
-        // available for future games (already placed, or still free while picks
-        // are open) upgrades one of those games from 1x to that multiplier.
-        // Once picks close, unpicked future games count 0 and free multipliers
-        // can no longer be placed.
+        tallyMult(games, picks, results, mult);
+        // Max possible points: official points + best case on every undecided game,
+        // counting only multipliers already placed on those games — one 3x and one
+        // 2x per week, max (picks are saved with that limit). A placed pick counts
+        // its multiplier (live picks are frozen). A game not picked yet counts 1
+        // while picks are open (assume a 1x pick and a win); once picks close,
+        // unpicked games count 0 because they can no longer be picked. An unused
+        // multiplier is not credited — place it on a game and your Max goes up.
         const max = {};
         const open = windowState === 'open';
         for (const k of Object.keys(names)) {
           const pk = picks[k] || {};
-          let m = (off[k] && off[k].points) || 0, pickedFuture = 0;
-          const tokens = [];
+          let m = (off[k] && off[k].points) || 0;
+          let used3 = false, used2 = false; // multipliers already spent on decided games
+          for (const [gid, p] of Object.entries(pk)) {
+            const r = results[gid];
+            if (r && r.final !== false) {
+              if (p && (p.mult || 1) === 3) used3 = true;
+              if (p && (p.mult || 1) === 2) used2 = true;
+            }
+          }
           for (const g of all) {
             const r = results[g.id];
             if (r && r.final !== false) continue; // decided: already in official points
             const p = pk[g.id], startedGame = Date.parse(g.kickoff) <= now;
-            if (startedGame) {
-              if (p) m += p.mult || 1;
-            } else if (p || open) {
-              pickedFuture++;
-              if (p && (p.mult || 1) > 1) tokens.push(p.mult);
+            if (p) {
+              let mult = p.mult || 1;
+              if (mult === 3) { if (used3) mult = 1; else used3 = true; }
+              else if (mult === 2) { if (used2) mult = 1; else used2 = true; }
+              m += mult;
+            } else if (!startedGame && open) {
+              m += 1;
             }
           }
-          if (open) for (const f of [2, 3]) {
-            if (!Object.values(pk).some(p => p && (p.mult || 1) === f)) tokens.push(f);
-          }
-          tokens.sort((a, b) => b - a);
-          let future = pickedFuture;
-          for (let i = 0; i < Math.min(tokens.length, pickedFuture); i++) future += tokens[i] - 1;
-          max[k] = m + future;
+          max[k] = m;
         }
         return L.sortRows(off).map(r => ({ ...r, live: live[r.key].points, max: max[r.key], mult: mult[r.key] }));
       })(),
       hasLive: !isManual && Object.values(results).some(r => r.final === false),
-      season: L.sortByPct(season),
+      season: L.sortByPct(season).map(r => ({ ...r, mult: seasonMult[r.key] || { correct: 0, wrong: 0 } })),
       weeklyWins: Object.entries(names)
         .map(([k, name]) => {
           const w = wins[k] || { weeksWon: 0, money: 0 };

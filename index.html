@@ -471,7 +471,7 @@ function renderWeekBoard() {
     if (openPlayer === r.key) h += `<tr><td class="detail" colspan="${cols}"><div class="detail-wrap">${playerDetail(r.key)}</div></td></tr>`;
   });
   $('weekboard').innerHTML = h + `</table></div><div class="mute" style="margin-top:6px">${D.manualWeek ? 'Results for this week were entered by the admin and replace the site\'s own scoring. ' : ''}Tap a player to see their picks.${D.hasLive ? ' Live = points if games in progress ended right now.' : ''}${
-    showMax ? ' Max = the most points you can finish the week with — every game left goes your way, at the multiplier you put on it. 2x/3x = your record on multiplier games.' : ''}${
+    showMax ? ' Max = the most points you can finish the week with, based on the picks you have already made — every game left goes your way, at the multiplier you put on it. An unused 2x/3x is not counted until you place it. 2x/3x = your record on multiplier games.' : ''}${
     odds ? ' Odds = chance of winning the week across 8,000 simulated finishes — every remaining game is a coin flip for every player, including games not picked yet. Ties split the win; hidden picks are treated as unknown.' : ''}</div>`;
 }
 function togglePlayer(k) { openPlayer = openPlayer === k ? null : k; renderWeekBoard(); }
@@ -498,9 +498,9 @@ function playerDetail(k) {
 const pctText = p => p == null ? '–' : (p * 100).toFixed(1) + '%';
 function seasonBoard(rows) {
   if (!rows.length) return '<div class="mute">No players yet. Share the link and have people join.</div>';
-  return `<div class="scroll"><table><tr><th>#</th><th>Player</th><th>Win %</th><th>Right–wrong</th><th>Points</th></tr>` +
-    rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.name)}</td><td class="num">${pctText(r.pct)}</td><td>${r.correct}–${r.wrong}</td><td class="mute">${r.points}</td></tr>`).join('') +
-    '</table></div><div class="mute" style="margin-top:6px">Ranked by win % (right ÷ total picks). Ties go to points.</div>';
+  return `<div class="scroll"><table><tr><th>#</th><th>Player</th><th>Win %</th><th>Right–wrong</th><th>2x/3x</th><th>Points</th></tr>` +
+    rows.map((r, i) => `<tr><td>${i + 1}</td><td>${esc(r.name)}</td><td class="num">${pctText(r.pct)}</td><td>${r.correct}–${r.wrong}</td><td>${multText(r.mult)}</td><td class="mute">${r.points}</td></tr>`).join('') +
+    '</table></div><div class="mute" style="margin-top:6px">Ranked by win % (right ÷ total picks). Ties go to points. 2x/3x = all-time record on multiplier games.</div>';
 }
 // Weekly winners: weeks each player has won, what that paid, and net earnings.
 // Winners don't pay — the pot is $10 from every player who didn't win, split among the winners.
